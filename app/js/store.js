@@ -33,7 +33,7 @@ const Store = {
       child: { name: '' },
       placed: false, level: 0, booklet: null,
       settings: {
-        passMark: 85, sheetsPerBooklet: 6, dailyGoal: 2, voice: '', voiceSpeed: 1, listener: 'phone', storyIdeas: [], ownIdeas: true, storyStyle: '', useName: false, storyLength: 'normal', practiceWords: [], allowSkipRead: false, readSize: 30, motion: true, look: 'pixel', lookV: 2,
+        passMark: 85, sheetsPerBooklet: 6, dailyGoal: 2, voice: '', voiceSpeed: 1, listener: 'groq', listenV: 1, storyIdeas: [], ownIdeas: true, storyStyle: '', useName: false, storyLength: 'normal', practiceWords: [], allowSkipRead: false, readSize: 30, motion: true, look: 'pixel', lookV: 2,
         theme: { ...THEMES.midnight }, themeName: 'midnight',
         model: { endpoint: 'http://localhost:11434', api: Device.available() ? 'device' : 'ollama', name: 'qwen3:8b', vision: '', device: '' },
       },
@@ -50,6 +50,9 @@ const Store = {
     // Classic Pixel and the others).
     const st = this.state.settings;
     if (((s && s.settings && s.settings.lookV) || 0) < 2) { st.lookV = 2; st.look = 'pixel'; if (st.themeName !== 'custom') { st.theme = { ...THEMES.midnight }; st.themeName = 'midnight'; } }
+    // Groq Whisper (free) became the listener: earlier installs move to it once. Without a Groq key or
+    // internet the app still uses Whisper on the tablet or the phone's listener (speech.js currentSR).
+    if (!((s && s.settings && s.settings.listenV) >= 1)) { st.listenV = 1; st.listener = 'groq'; }
     const m = this.state.settings.model;
     if (NATIVE && Device.available() && m.api === 'ollama' && /localhost|127\.0\.0\.1/.test(m.endpoint)) m.api = 'device';
     return this.state;
