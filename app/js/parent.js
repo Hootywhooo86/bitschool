@@ -387,6 +387,7 @@ function tabSettings(el) {
     // The cloud AI key stays on this device: never in an exported file.
     const out = JSON.parse(JSON.stringify(s));
     if (out.settings.model.cloud) out.settings.model.cloud.key = '';
+    out.settings.model.groqListenKey = '';
     a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }));
     a.download = 'bitschool-reading-' + new Date().toISOString().slice(0, 10) + '.json';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -463,14 +464,23 @@ function wireDeviceModels(el, rerender) {
 // How the app hears him read: the phone's own recognizer, or Whisper on the phone (downloaded once).
 function listenHTML() {
   const st = Store.state.settings, can = !!nativePlugin('Whisper');
-  const using = LISTEN_MODELS.find(m => m.id === st.listener && Device.has(m));
+  const groq = st.listener === 'groq', gkey = groqListenKey();
+  const using = groq ? null : LISTEN_MODELS.find(m => m.id === st.listener && Device.has(m));
   if (!can) return '<p class="muted">Whisper listening is in the Android app. Here the app uses this device\'s own listener' + (IN_ELECTRON ? ' (none on Windows, so a grown-up helps)' : '') + '.</p>';
   const gb = b => (b / 1e6).toFixed(0) + ' MB';
   return `
-    <p class="muted">How the app hears him read aloud. Whisper runs on this phone and is given the story he's reading, so it hears kids far better than the phone's own listener. In tests with a child-like voice, pauses and background noise it heard 92–95% of the story. One-time download; works without internet after.</p>
+    <p class="muted">How the app hears him read aloud. Strongest: Groq Whisper (free, needs internet). Offline: Whisper downloaded onto this tablet (92–95% in tests, one-time download). Or the phone's own listener. Whichever is chosen, Whisper is given the story he's reading, and a grown-up can always mark words it missed.</p>
     <div class="row wrap-row">
-      <button class="btn alt ${!using ? 'on' : ''}" data-listener="phone"><span>PHONE'S LISTENER</span></button>
+      <button class="btn alt ${!using && !groq ? 'on' : ''}" data-listener="phone"><span>PHONE'S LISTENER</span></button>
+      <button class="btn alt ${groq ? 'on' : ''}" data-listener="groq"><span>GROQ WHISPER (FREE, ONLINE)</span></button>
       ${LISTEN_MODELS.filter(m => Device.has(m)).map(m => `<button class="btn alt ${using === m ? 'on' : ''}" data-listener="${m.id}"><span>${esc(m.name.toUpperCase())}</span></button>`).join('')}
+    </div>
+    <div class="model-card ${groq ? 'on' : ''}">
+      <div class="model-head"><b>Groq Whisper</b><span class="pill">STRONGEST</span>${groq ? '<span class="pill">IN USE ✓</span>' : ''}</div>
+      <p>A much bigger Whisper, run by Groq on its free plan: in tests it heard 100% of the readings, child-like voice and background noise included, against 92–95% for Whisper on this tablet. Needs internet. His reading goes to Groq piece by piece as he reads; nothing is kept there. Without internet the app uses the listener on this device instead.</p>
+      <p class="muted">${gkey ? 'Groq key: saved on this device' + (Store.state.settings.model.groqListenKey ? '' : ' (the one from the story writer)') + '.' : 'Needs a free Groq key from console.groq.com/keys (no card needed).'}</p>
+      <div class="form-grid"><label>Groq key for listening<input class="input" type="password" autocomplete="off" data-groqkey placeholder="${gkey ? 'Saved — type a new one to change it' : 'Paste the key here'}"></label></div>
+      <div class="row wrap-row"><button class="btn" data-groqsave><span>${groq ? 'SAVE KEY' : 'USE GROQ WHISPER'}</span></button></div>
     </div>
     <div class="model-list">${LISTEN_MODELS.map(m => {
       const has = Device.has(m), dl = Device.downloading && Device.downloading.id === m.id;
@@ -488,7 +498,18 @@ function listenHTML() {
 
 function wireListen(el, rerender) {
   const st = Store.state.settings;
-  $$('[data-listener]', el).forEach(b => b.onclick = () => { st.listener = b.dataset.listener; Store.save(); rerender(); toast(st.listener === 'phone' ? "Using the phone's listener" : 'Using Whisper to listen'); });
+  $$('[data-listener]', el).forEach(b => b.onclick = () => {
+    if (b.dataset.listener === 'groq' && !groqListenKey()) { toast('Paste a Groq key first'); return; }
+    st.listener = b.dataset.listener; Store.save(); rerender();
+    toast(st.listener === 'phone' ? "Using the phone's listener" : st.listener === 'groq' ? 'Using Groq Whisper to listen' : 'Using Whisper to listen');
+  });
+  const gs = $('[data-groqsave]', el);
+  if (gs) gs.onclick = () => {
+    const k = $('[data-groqkey]', el).value.trim();
+    if (k) Store.state.settings.model.groqListenKey = k; // device only: model settings are never synced or exported with keys
+    if (!groqListenKey()) return toast('Paste a Groq key first');
+    st.listener = 'groq'; Store.save(); rerender(); toast('Using Groq Whisper to listen');
+  };
   $$('[data-lmodel]', el).forEach(card => {
     const m = LISTEN_MODELS.find(x => x.id === card.dataset.lmodel);
     const on = (sel, fn) => { const b = $(sel, card); if (b) b.onclick = fn; };

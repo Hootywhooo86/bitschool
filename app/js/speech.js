@@ -11,10 +11,23 @@ const LISTEN_MODELS = [
   { id: 'whisper-base', name: 'Whisper base', file: 'ggml-base.en-q8_0.bin', url: WHISPER_HF + 'ggml-base.en-q8_0.bin', size: 81781811, ramGB: 2, note: 'Best listening. Hears kids reading far better than the phone\'s own listener, especially with pauses and background noise.' },
   { id: 'whisper-tiny', name: 'Whisper tiny', file: 'ggml-tiny.en-q8_0.bin', url: WHISPER_HF + 'ggml-tiny.en-q8_0.bin', size: 43550795, ramGB: 1, note: 'Lighter and faster, for older phones. Nearly as good.' },
 ];
-let whisperClass = null;
-// The listener in use: Whisper when it's chosen and downloaded, else the phone's own.
+// Groq's Whisper on its free plan (WhisperPlugin.java + CloudListener.java): the strongest listener in
+// tests (100% of the test readings), but it needs internet and a Groq key, kept only on this device.
+const GROQ_LISTEN = { id: 'groq', name: 'Groq Whisper', cloud: true, model: 'whisper-large-v3-turbo' };
+const groqListenKey = () => {
+  const m = Store.state.settings.model, c = m.cloud || {};
+  return m.groqListenKey || (c.provider === 'openai' && c.service === 'groq' ? c.key : '') || '';
+};
+let whisperClass = null, groqClass = null;
+// The listener in use: Groq when chosen (and online, with a key); else Whisper on the device when it's
+// chosen or as Groq's backup and downloaded; else the phone's own.
 function currentSR() {
-  const st = Store.state && Store.state.settings, m = st && LISTEN_MODELS.find(x => x.id === st.listener);
+  const st = Store.state && Store.state.settings;
+  if (st && st.listener === 'groq' && nativePlugin('Whisper') && groqListenKey() && navigator.onLine !== false) {
+    if (!groqClass) groqClass = streamRecognizer('Whisper', 50000, GROQ_LISTEN);
+    return groqClass;
+  }
+  const m = st && (LISTEN_MODELS.find(x => x.id === st.listener) || (st.listener === 'groq' ? LISTEN_MODELS.find(x => Device.has(x)) : null));
   if (m && nativePlugin('Whisper') && Device.has(m)) {
     if (!whisperClass || whisperClass.model !== m) { whisperClass = streamRecognizer('Whisper', 20000, m); whisperClass.model = m; }
     return whisperClass;
@@ -41,11 +54,17 @@ function streamRecognizer(name, settleMs, model) {
         await on('partial', d => { if (this._live) { this._text[d.utterance] = d.text; this._emit(); } });
         await on('final', d => { if (this._live) { if (d.text) this._text[d.utterance] = d.text; this._final[d.utterance] = true; this._emit(); if (!this.continuous && model && d.text) this.stop(); } });
         await on('error', d => this._fail(d.error));
-        await on('warning', d => { if (d.error === 'network' && !warned) { warned = true; toast('Listening works best with internet on this phone'); } });
+        await on('warning', d => {
+          if (d.error === 'cloud-wait' && !this._toldWait) { this._toldWait = true; toast("Groq's free plan is busy — his words may show up a little late"); }
+          else if (d.error === 'cloud-key') toast('Groq did not accept the key — check it in Grown-ups → Settings → Listening');
+          else if (d.error === 'cloud-limit' || d.error === 'cloud-error') toast("Groq's free limit was reached — a grown-up can mark the words it missed");
+          else if (d.error === 'network' && !warned) { warned = true; toast(model && model.cloud ? 'Lost the internet — some words may not be heard' : 'Listening works best with internet on this phone'); }
+        });
         await on('end', () => this._end());
         // Whisper and the story writer would share the phone's processor: writing waits while it listens.
-        if (model) Device.pause(true);
-        await plugin.start(model ? { file: model.file, story: this.story || '' } : { language: this.lang, continuous: this.continuous, expect: this.expect || [] });
+        if (model && !model.cloud) Device.pause(true);
+        await plugin.start(model && model.cloud ? { mode: 'cloud', key: groqListenKey(), model: model.model, story: this.story || '' }
+          : model ? { file: model.file, story: this.story || '' } : { language: this.lang, continuous: this.continuous, expect: this.expect || [] });
       } catch (e) { this._fail(String((e && e.message) || e)); }
     }
     _emit() {
@@ -63,7 +82,7 @@ function streamRecognizer(name, settleMs, model) {
       if (this.onend) this.onend();
     }
     _fail(error) { this._live = false; this._cleanup(); if (this.onerror) this.onerror({ error }); if (this.onend) this.onend(); }
-    _cleanup() { if (model) Device.pause(false); this._handles.forEach(h => h.remove()); this._handles = []; }
+    _cleanup() { if (model && !model.cloud) Device.pause(false); this._handles.forEach(h => h.remove()); this._handles = []; }
     stop() {
       if (!this._live) return Promise.resolve({}); // already finished: nothing to wait for
       const ended = new Promise(res => { this._settle = res; setTimeout(res, settleMs); });

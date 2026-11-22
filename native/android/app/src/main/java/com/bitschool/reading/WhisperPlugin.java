@@ -83,7 +83,10 @@ public class WhisperPlugin extends Plugin {
         else call.reject("not-allowed");
     }
 
+    private volatile CloudListener cloud = null;
+
     private void begin(PluginCall call) {
+        if ("cloud".equals(call.getString("mode"))) { beginCloud(call); return; }
         File f = modelFile(call.getString("file"));
         if (f == null || !f.exists()) { call.reject("Download a listening model in Settings first"); return; }
         String story = call.getString("story", "");
@@ -117,6 +120,41 @@ public class WhisperPlugin extends Plugin {
                 } catch (InterruptedException e) { break; }
             }
             send(nFlush());
+            notifyListeners("end", new JSObject());
+        });
+    }
+
+    // Groq's Whisper (CloudListener): the same recording, cut at his pauses and sent piece by piece.
+    private void beginCloud(PluginCall call) {
+        String key = call.getString("key", "");
+        if (key.isEmpty()) { call.reject("No Groq key"); return; }
+        final CloudListener c = new CloudListener(key, call.getString("model", ""), call.getString("story", ""), new CloudListener.Events() {
+            @Override public void heard(int utterance, String text) {
+                JSObject o = new JSObject();
+                o.put("utterance", utterance);
+                o.put("text", text);
+                notifyListeners("final", o);
+            }
+            @Override public void warning(String code) {
+                JSObject o = new JSObject();
+                o.put("error", code);
+                notifyListeners("warning", o);
+            }
+        });
+        worker.execute(() -> {
+            cloud = c;
+            queue.clear();
+            wav = new ByteArrayOutputStream();
+            if (!openMic()) { cloud = null; call.reject("audio-capture"); return; }
+            call.resolve();
+            while (recording || !queue.isEmpty()) {
+                try {
+                    short[] p = queue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (p != null) c.feed(p, p.length);
+                } catch (InterruptedException e) { break; }
+            }
+            if (cloud == c) { c.finish(); c.drain(45); } // his last words, then everything still on its way
+            cloud = null;
             notifyListeners("end", new JSObject());
         });
     }
@@ -179,6 +217,9 @@ public class WhisperPlugin extends Plugin {
 
     @PluginMethod
     public void abort(PluginCall call) {
+        CloudListener c = cloud;
+        cloud = null;
+        if (c != null) c.cancel();
         closeMic();
         queue.clear();
         call.resolve();
