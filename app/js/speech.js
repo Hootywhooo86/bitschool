@@ -24,7 +24,7 @@ let whisperClass = null, groqClass = null;
 function currentSR() {
   const st = Store.state && Store.state.settings;
   if (st && st.listener === 'groq' && nativePlugin('Whisper') && groqListenKey() && navigator.onLine !== false) {
-    if (!groqClass) groqClass = streamRecognizer('Whisper', 50000, GROQ_LISTEN);
+    if (!groqClass) groqClass = streamRecognizer('Whisper', 20000, GROQ_LISTEN);
     return groqClass;
   }
   const m = st && (LISTEN_MODELS.find(x => x.id === st.listener) || (st.listener === 'groq' ? LISTEN_MODELS.find(x => Device.has(x)) : null));
@@ -63,7 +63,7 @@ function streamRecognizer(name, settleMs, model) {
         await on('end', () => this._end());
         // Whisper and the story writer would share the phone's processor: writing waits while it listens.
         if (model && !model.cloud) Device.pause(true);
-        await plugin.start(model && model.cloud ? { mode: 'cloud', key: groqListenKey(), model: model.model, story: this.story || '' }
+        await plugin.start(model && model.cloud ? { mode: 'cloud', key: groqListenKey(), model: model.model, story: this.story || '', single: !this.continuous }
           : model ? { file: model.file, story: this.story || '' } : { language: this.lang, continuous: this.continuous, expect: this.expect || [] });
       } catch (e) { this._fail(String((e && e.message) || e)); }
     }
@@ -190,7 +190,16 @@ const Speech = {
     return u;
   },
   // One spoken answer, as text.
+  // One spoken answer. While it listens, more taps on SAY IT wait for the same answer instead of
+  // starting another listener (which would fight over the microphone).
   listenOnce(timeout = 10000) {
+    if (this._once) return this._once;
+    const p = this._once = this._listenOnce(timeout);
+    const clear = () => { if (this._once === p) this._once = null; };
+    p.then(clear, clear);
+    return p;
+  },
+  _listenOnce(timeout) {
     return new Promise((res, rej) => {
       const R = currentSR();
       if (!R) return rej(new Error('Speech recognition is not available in this browser'));

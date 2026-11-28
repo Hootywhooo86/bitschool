@@ -86,6 +86,8 @@ public class WhisperPlugin extends Plugin {
     private volatile CloudListener cloud = null;
 
     private void begin(PluginCall call) {
+        // Only one listener at a time: a second tap while listening must not open the microphone twice.
+        if (recording) { call.reject("busy"); return; }
         if ("cloud".equals(call.getString("mode"))) { beginCloud(call); return; }
         File f = modelFile(call.getString("file"));
         if (f == null || !f.exists()) { call.reject("Download a listening model in Settings first"); return; }
@@ -128,7 +130,7 @@ public class WhisperPlugin extends Plugin {
     private void beginCloud(PluginCall call) {
         String key = call.getString("key", "");
         if (key.isEmpty()) { call.reject("No Groq key"); return; }
-        final CloudListener c = new CloudListener(key, call.getString("model", ""), call.getString("story", ""), new CloudListener.Events() {
+        final CloudListener c = new CloudListener(key, call.getString("model", ""), call.getString("story", ""), call.getBoolean("single", false), new CloudListener.Events() {
             @Override public void heard(int utterance, String text) {
                 JSObject o = new JSObject();
                 o.put("utterance", utterance);
@@ -151,9 +153,10 @@ public class WhisperPlugin extends Plugin {
                 try {
                     short[] p = queue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
                     if (p != null) c.feed(p, p.length);
+                    if (c.answered() && recording) closeMic(); // a single answer is in
                 } catch (InterruptedException e) { break; }
             }
-            if (cloud == c) { c.finish(); c.drain(45); } // his last words, then everything still on its way
+            if (cloud == c) { c.finish(); c.drain(15); } // his last words, then everything still on its way
             cloud = null;
             notifyListeners("end", new JSObject());
         });

@@ -140,10 +140,19 @@ async function getPassage(level, onWait, onProgress, topic) {
     try {
       return await new Promise((resolve, reject) => {
         // His questions come before any story written ahead (the device writes one thing at a time).
-        const whole = shelf.foreground = Model.writeStory(level, onProgress, topic, { onText: resolve });
-        whole.then(resolve, reject).finally(() => { if (shelf.foreground === whole) shelf.foreground = null; prefetchSoon(); });
+        let given = false;
+        const give = p => { if (!given) { given = true; resolve(p); } };
+        const whole = shelf.foreground = Model.writeStory(level, onProgress, topic, { onText: give });
+        whole.then(give, e => { if (!given) { given = true; reject(e); } }).finally(() => { if (shelf.foreground === whole) shelf.foreground = null; prefetchSoon(); });
+        // Never a long wait with nothing to tap: after 45 s (a busy free plan, a slow phone) he gets a
+        // built-in story, and the late story goes on the shelf for next time.
+        setTimeout(() => {
+          if (given) return;
+          given = true; reject(new Error('slow'));
+          whole.then(p => { if (p && p.style === styleKey()) { (s.cache[level] = s.cache[level] || []).push(p); Store.save(); } }, () => {});
+        }, 45000);
       });
-    } catch (e) { toast((/stopped|turned off/i.test(e.message) ? e.message.split(' (')[0] : 'The story writer had trouble') + ' — using a built-in story'); }
+    } catch (e) { toast((e.message === 'slow' ? 'The story writer is slow right now' : /stopped|turned off/i.test(e.message) ? e.message.split(' (')[0] : 'The story writer had trouble') + ' — using a built-in story'); }
   }
   const b = builtinFor(level, s.usedBuiltins);
   s.usedBuiltins = [...s.usedBuiltins.filter(x => x !== b.id), b.id].slice(-12);
@@ -583,12 +592,17 @@ async function runStory(n, topic, given) {
   const p = preparePassage(raw);
   // The questions may still be being written: they're added when ready (or awaited at the questions step).
   let tasks = null;
-  if (raw.pending) tasks = raw.pending.then(full => {
+  // The questions are written while he reads; if they take more than 30 s after that, he gets a
+  // question that needs no writer, so the sheet never stops at "Getting your questions ready".
+  const inTime = pr => Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error('slow')), 90000))]);
+  let gaveUp = false; // he already got the fallback question: late questions are not swapped in
+  if (raw.pending) tasks = inTime(raw.pending).then(full => {
+    if (gaveUp) return;
     const q = preparePassage({ ...full, text: p.text, level: p.level });
     p.questions = q.questions; p.vocab = { ...q.vocab, ...p.vocab }; p.mainIdea = q.mainIdea;
     p.circle = q.circle; // the written circle task, or one built from the main idea
     tasks = null;
-  }).catch(() => { p.questions = [{ type: 'open', q: 'What happened in this story?', idea: p.sentences[0] || p.text }]; tasks = null; });
+  }).catch(() => { if (gaveUp) return; p.questions = [{ type: 'open', q: 'What happened in this story?', idea: p.sentences[0] || p.text }]; tasks = null; });
   const due = Store.dueWords(5);
   const steps = STEPS.map(x => x[0]).filter(k => (k !== 'warmup' || due.length) && (k !== 'blank' || p.blank) && (k !== 'order' || p.order));
   const res = { read: null, questions: [], circle: null, blank: null, order: null };
@@ -619,10 +633,12 @@ async function runStory(n, topic, given) {
     if (k === 'read') mountReader(stage, p, { onDone: r => { res.read = r; nextStep(); } });
     if (k === 'questions') {
       if (tasks) {
+        const waiting = tasks;
+        setTimeout(() => { if (tasks === waiting && steps[at] === 'questions' && stage.isConnected) { gaveUp = true; p.questions = [{ type: 'open', q: 'What happened in this story?', idea: p.sentences[0] || p.text }]; tasks = null; step(); } }, 30000);
         stage.innerHTML = loadingHTML('Getting your questions ready…');
         $('.write-bar', stage).classList.add('busy');
         $('#writeProgress', stage).textContent = 'Almost there!';
-        tasks.then(() => { if (steps[at] === 'questions' && stage.isConnected) step(); });
+        tasks.then(() => { if (!gaveUp && steps[at] === 'questions' && stage.isConnected) step(); });
         return;
       }
       mountQuestions(stage, p, { onDone: r => { res.questions = r; nextStep(); } });

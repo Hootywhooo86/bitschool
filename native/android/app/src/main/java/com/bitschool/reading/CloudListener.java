@@ -36,6 +36,9 @@ class CloudListener {
     static String URL_ = "https://api.groq.com/openai/v1/audio/transcriptions"; // tests point it elsewhere
 
     private final String key, model;
+    // One spoken answer (not a whole reading): the piece ends at his first pause, and listening stops.
+    private final boolean single;
+    private volatile boolean answered = false;
     private final String[] story;
     private final Events events;
     private final ExecutorService uploader = Executors.newSingleThreadExecutor();
@@ -49,7 +52,8 @@ class CloudListener {
     private short[] partial = new short[FRAME];
     private int partialLen = 0;
 
-    CloudListener(String key, String model, String storyText, Events events) {
+    CloudListener(String key, String model, String storyText, boolean single, Events events) {
+        this.single = single;
         this.key = key;
         this.model = model == null || model.isEmpty() ? "whisper-large-v3-turbo" : model;
         this.story = storyText == null ? new String[0] : storyText.trim().split("\\s+");
@@ -76,6 +80,18 @@ class CloudListener {
         float quiet = quietLevel();
         quietRun = rms < quiet ? quietRun + 1 : 0;
         int frames = frameRms.size();
+        if (single) {
+            // Short answers: 0.7 s of quiet after some voice ends it (or 8 s in all).
+            if (answered) return;
+            int voiced = 0;
+            for (float r : frameRms) if (r > quiet * 1.5f) voiced++;
+            if ((voiced >= 10 && quietRun >= 35) || frames >= 400) {
+                answered = true;
+                send(Arrays.copyOf(piece, pieceLen), new ArrayList<>(frameRms), quiet);
+                pieceLen = 0; frameRms.clear();
+            }
+            return;
+        }
         if ((quietRun >= PAUSE_FRAMES && frames >= MIN_FRAMES) || frames >= MAX_FRAMES) {
             int cut = frames;
             if (frames >= MAX_FRAMES) { // at the quietest moment of the last 2 s
@@ -102,8 +118,12 @@ class CloudListener {
         return Math.max(300f, c[n / 5] * 2.5f);
     }
 
+    // A single answer has been heard and sent: the microphone can close.
+    boolean answered() { return answered; }
+
     // The last words, once he taps I'M DONE.
     void finish() {
+        if (answered) return;
         if (frameRms.size() > 25) send(Arrays.copyOf(piece, pieceLen), new ArrayList<>(frameRms), quietLevel());
         pieceLen = 0;
         frameRms.clear();
