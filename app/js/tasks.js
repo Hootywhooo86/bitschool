@@ -159,9 +159,9 @@ function mountCircle(el, passage, { onDone }) {
   let tries = 0;
   const hits = new Set();
   el.innerHTML = `
-    <div class="task-head"><span class="pill">${isIdea ? 'UNDERLINE IT' : 'CIRCLE IT'}</span></div>
+    <div class="task-head"><span class="pill">${isIdea ? 'PICK THE SENTENCE' : 'CIRCLE IT'}</span></div>
     <div class="q-row">${speakBtn(c.prompt)}<h2 class="q">${esc(c.prompt)}</h2></div>
-    <p class="muted">Use your stylus or finger to ${isIdea ? 'underline' : 'circle'} the answer.</p>
+    <p class="muted">Use your stylus or finger to ${isIdea ? 'underline or circle the sentence' : 'circle the answer'}.</p>
     <div class="circle-area ${isIdea ? 'idea' : ''}">
       <div class="circle-text">${items.map((t, k) => `<span class="ci" data-ci="${k}">${esc(t)}</span>`).join(isIdea ? '' : ' ')}</div>
       <canvas class="circle-pad"></canvas>
@@ -175,7 +175,31 @@ function mountCircle(el, passage, { onDone }) {
   const area = $('.circle-area', el);
   const spans = $$('.ci', el);
 
+  // A whole sentence: underlined under any of its lines, or circled, or ticked — the mark goes to the
+  // sentence most of its points are on or next to. The newest mark replaces the last one, so fixing a
+  // wrong pick works.
+  function sentenceHit(stroke) {
+    const a = area.getBoundingClientRect();
+    const rects = spans.map(s => { const r = s.getBoundingClientRect(); return { l: r.left - a.left, r: r.right - a.left, t: r.top - a.top, b: r.bottom - a.top }; });
+    const votes = rects.map(() => 0);
+    let near = 0;
+    for (const pt of stroke) {
+      let best = -1, bestD = 1e9;
+      rects.forEach((r, k) => {
+        const dx = Math.max(r.l - pt.x, 0, pt.x - r.r), dy = Math.max(r.t - pt.y, 0, pt.y - r.b);
+        const d = Math.hypot(dx, dy);
+        if (d < bestD) { bestD = d; best = k; }
+      });
+      if (best >= 0 && bestD < 70) { votes[best]++; near++; }
+    }
+    if (near < Math.max(3, stroke.length * 0.3)) return;
+    const k = votes.indexOf(Math.max(...votes));
+    hits.clear(); hits.add(k);
+    spans.forEach((s, j) => s.classList.toggle('hit', hits.has(j)));
+  }
+
   function hitTest(stroke) {
+    if (isIdea) return sentenceHit(stroke);
     const xs = stroke.map(p => p.x), ys = stroke.map(p => p.y);
     const box = { l: Math.min(...xs), r: Math.max(...xs), t: Math.min(...ys), b: Math.max(...ys) };
     const a = area.getBoundingClientRect();
@@ -200,7 +224,7 @@ function mountCircle(el, passage, { onDone }) {
   const pad = makePad($('canvas', area), { width: 5, onStroke: hitTest });
   $('[data-clear]', el).onclick = () => { pad.clear(); hits.clear(); spans.forEach(s => s.className = 'ci'); $('.fb', el).innerHTML = ''; };
   $('[data-check]', el).onclick = () => {
-    if (!hits.size) return toast(isIdea ? 'Underline a sentence first' : 'Circle a word first');
+    if (!hits.size) return toast(isIdea ? 'Underline or circle a sentence first' : 'Circle a word first');
     const extra = [...hits].filter(k => !targetSet.has(k) && (isIdea || !STOPWORDS.has(norm(items[k]))));
     const ok = [...targetSet].every(k => hits.has(k)) && !extra.length;
     tries++;

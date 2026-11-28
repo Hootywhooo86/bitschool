@@ -109,7 +109,7 @@ const BUILTIN = [
       { type: 'open', q: 'What is the main idea of this passage?', idea: 'leaves change color in fall because the tree stops making green chlorophyll, so the hidden colors show' },
     ],
     vocab: { chlorophyll: 'the green material in leaves that uses sunlight to make food', chemical: 'a substance that things are made of', eventually: 'in the end, after some time' },
-    circle: { kind: 'idea', prompt: 'Underline the sentence that tells the main idea.', sentences: [
+    circle: { kind: 'idea', prompt: 'Underline or circle the sentence that tells the main idea.', sentences: [
       'Some trees, like maples, also make new red colors.',
       'Leaves change color in fall because trees stop making green chlorophyll, which lets hidden colors show.',
       'Eventually, the leaves dry up and drop.',
