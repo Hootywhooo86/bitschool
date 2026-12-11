@@ -351,6 +351,9 @@ function mountReader(el, passage, { onDone, nextLabel = 'NEXT ▶' }) {
     <div class="read-result hidden"></div>`;
   const spans = $$('.w', el);
   const btn = n => $(`[data-r="${n}"]`, el);
+  // Sentence number of every word (a sentence ends at . ! ? or at a new paragraph), for reading one again.
+  const sentOf = [];
+  toks.forEach((t, i) => { const prev = toks[i - 1]; sentOf.push(i === 0 ? 0 : sentOf[i - 1] + ((/[.!?]["”’')]*$/.test(prev.raw) || prev.para !== t.para) ? 1 : 0)); });
 
   function paintMode() {
     $('[data-r-mode]', el).textContent = mode === 'mic' ? 'MODE: APP LISTENS' : 'MODE: GROWN-UP HELPS';
@@ -435,7 +438,7 @@ function mountReader(el, passage, { onDone, nextLabel = 'NEXT ▶' }) {
     $('[data-r-time]', el).textContent = fmtTime(secs);
     const good = mode === 'mic' ? state.status.filter(s => s === 'read' || s === 'stumble').length : 0;
     const span = ((lastHeard || Date.now()) - (firstHeard || t0)) / 60000;
-    if (mode === 'mic' && good > 3 && span > 0) $('[data-r-wpm]', el).textContent = Math.round(good / span) + ' WPM';
+    if (mode === 'mic' && good > 3 && span > 5 / 60) $('[data-r-wpm]', el).textContent = Math.min(300, Math.round(good / span)) + ' WPM';
   }
 
   async function finish() {
@@ -486,7 +489,8 @@ function mountReader(el, passage, { onDone, nextLabel = 'NEXT ▶' }) {
       ${result.unheard ? `<div class="feedback wait"><p>${mostlyMissed ? 'The app missed a lot of your reading — sorry!' : `The app didn't hear ${result.unheard} word${result.unheard > 1 ? 's' : ''} (dotted).`} A grown-up can fix it — no need to read it again.</p></div>
         <div class="row wrap-row"><button class="btn" data-r="allread"><span>HE READ THEM — MARK AS READ</span></button></div>` : ''}
       <div class="row wrap-row"><button class="btn alt ${fixing ? 'on' : ''}" data-r="fix"><span>${fixing ? 'DONE FIXING' : 'GROWN-UP: FIX WORDS'}</span></button></div>
-      ${fixing ? '<p class="muted">Tap a word to switch it between read (green) and missed (red).</p>' : ''}
+      ${fixing ? '<p class="muted">Tap a word to switch it between read (green) and missed (red).</p>'
+        : mode === 'mic' && Speech.canListen && state.status.some(x => x !== 'read') ? '<p class="muted">Tap a red or dotted word to read that sentence again.</p>' : ''}
       ${result.missed.length ? `<p class="muted">Words to practice: ${result.missed.map(w => `<button class="chip" data-word="${esc(w)}">${esc(w)}</button>`).join(' ')}</p>` : result.unheard ? '' : '<p class="good">Every word read! ⭐</p>'}
       <button class="btn" data-r="next"><span>${esc(nextLabel)}</span></button>`;
     $$('[data-word]', box).forEach(b => b.onclick = () => showWord(b.dataset.word, passage));
@@ -514,8 +518,62 @@ function mountReader(el, passage, { onDone, nextLabel = 'NEXT ▶' }) {
   spans.forEach((s, i) => s.onclick = () => {
     if (running && mode === 'helper') { helperMissed.has(i) ? helperMissed.delete(i) : helperMissed.add(i); paint(); }
     else if (finished && fixing) { state.status[i] = state.status[i] === 'read' ? 'skipped' : 'read'; paint(); showResult(); }
+    else if (finished && mode === 'mic' && Speech.canListen && state.status[i] !== 'read') rereadSentence(sentOf[i]);
     else if (!running) showWord(toks[i].raw, passage);
   });
+
+  // Read one sentence again: the app listens to just that sentence, and every word heard this time turns
+  // green (a word already read stays read). Finishes by itself once every word is heard.
+  function rereadSentence(si) {
+    const idx = toks.map((_, i) => i).filter(i => sentOf[i] === si), sToks = idx.map(i => toks[i]);
+    const text = sToks.map(t => t.raw).join(' ');
+    const m = modal(`
+      <h2>Read this part again</h2>
+      <div class="story reread">${sToks.map((t, k) => `<span class="w ${state.status[idx[k]]}" data-k="${k}">${esc(t.raw)}</span>`).join(' ')}</div>
+      <p class="muted" data-rr-hint>Tap START, then read it out loud.</p>
+      <div class="row wrap-row center-row">
+        <button class="btn" data-rr="go">${icon('mic')}<span>START</span></button>
+        <button class="btn alt" data-rr="hear">${icon('speaker')}<span>HEAR IT</span></button>
+        <button class="btn alt" data-rr="close"><span>CANCEL</span></button>
+      </div>`);
+    const wSpans = $$('.reread .w', m.el), hint = $('[data-rr-hint]', m.el), go = $('[data-rr=go]', m.el);
+    let r = null, heard = [], best = sToks.map((_, k) => state.status[idx[k]] === 'read' ? 'read' : null), listening = false, done = false, safety;
+    // Words he still has to read keep their red/dotted look until he reads them.
+    const show = () => wSpans.forEach((w, k) => { w.className = 'w ' + (best[k] || state.status[idx[k]]); });
+    const take = () => {
+      const st = align(sToks, heard).status;
+      st.forEach((x, k) => { if (x === 'read') best[k] = 'read'; else if (x === 'stumble' && best[k] !== 'read') best[k] = 'stumble'; });
+      show();
+      if (!done && best.every(x => x === 'read')) finish();
+    };
+    async function finish() {
+      if (done) return;
+      done = true; listening = false; clearTimeout(safety);
+      // The last words can arrive after DONE (Groq sends a piece once he stops), so wait for them first.
+      if (r) { hint.textContent = 'Checking the last words…'; go.disabled = true; try { await Promise.resolve(r.stop()); } catch (e) {} r.onresult = null; }
+      const before = state.status.filter(x => x === 'read').length;
+      best.forEach((x, k) => { const i = idx[k]; if (x === 'read') state.status[i] = 'read'; else if (x === 'stumble' && state.status[i] !== 'read') state.status[i] = 'stumble'; });
+      const gained = state.status.filter(x => x === 'read').length - before;
+      m.close(); paint(); showResult();
+      toast(gained ? `${gained} more word${gained > 1 ? 's' : ''} read!` : 'Nice try — a grown-up can still mark words.');
+    }
+    $('[data-rr=hear]', m.el).onclick = () => Speech.say(text, { rate: 0.8 });
+    $('[data-rr=close]', m.el).onclick = () => { done = true; clearTimeout(safety); if (r) { r.onresult = null; try { r.abort(); } catch (e) {} } m.close(); };
+    go.onclick = () => {
+      if (listening) return finish();
+      Speech.stop();
+      listening = true;
+      $('span', go).textContent = 'DONE'; go.classList.add('warn');
+      hint.textContent = 'Read it out loud, then tap DONE.';
+      r = new (currentSR())();
+      r.story = text; r.lang = 'en-US'; r.continuous = true; r.interimResults = true;
+      r.expect = [...new Set(sToks.map(t => t.raw.replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, '')))].filter(Boolean);
+      r.onresult = e => { heard = [...e.results].flatMap(x => words(x[0].transcript).map(speechNorm).filter(Boolean)); take(); };
+      r.onerror = e => { if (!done) { toast('Could not listen (' + e.error + ')'); finish(); } };
+      try { r.start(); } catch (e) { toast('Could not listen'); finish(); }
+      safety = setTimeout(finish, 45000); // never stuck listening
+    };
+  }
   onLeave(() => { running = false; keepAwake(false); clearInterval(timer); if (recog) { recog.onend = null; try { recog.abort(); } catch (e) {} } });
 }
 

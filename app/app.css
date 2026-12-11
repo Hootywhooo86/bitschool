@@ -479,3 +479,7 @@ html[data-look~=pixel] .tile{gap:14px}
 html[data-look~=pixel] .tile.hot{background:color-mix(in srgb,var(--accent) 12%,var(--panel2))}
 .look-pixel{display:grid;place-items:center;background:var(--lb)}
 .look-pixel .px-icon{width:112px;height:112px;min-width:0;min-height:0}
+
+/* Word chips ("Words to practice"): readable letters in the newer looks. */
+html[data-look~=clean] .chip,html[data-look=soft] .chip,html[data-look=paper] .chip{font-size:20px}
+html[data-look~=pixel] .chip{font-size:26px}
